@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import api, { formatApiError } from "@/lib/api";
+import { compareNames } from "@/lib/sortNames";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -111,7 +112,10 @@ function FolderGrid() {
   };
 
   const filtered = useMemo(
-    () => clients.filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase())),
+    () =>
+      clients
+        .filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase()))
+        .sort((a, b) => compareNames(a.name, b.name)),
     [clients, q]
   );
 
