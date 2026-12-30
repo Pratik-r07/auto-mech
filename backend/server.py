@@ -1361,6 +1361,64 @@ async def mail_to_order(mail_id: str, payload: OrderIn, user: dict = Depends(get
 # ---------------------------------------------------------------------------
 # Startup
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Download a full backup: ONE zip with all your data and every uploaded file
+# ---------------------------------------------------------------------------
+@api_router.get("/backup/download")
+async def download_backup(user: dict = Depends(get_current_user)):
+    import json
+    import tempfile
+    import zipfile
+    from bson import json_util
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+
+    # "users" is left out on purpose: the admin login is re-created from ADMIN_EMAIL / ADMIN_PASSWORD
+    skip = {"users", "client_files.chunks"}
+    opts = json_util.CANONICAL_JSON_OPTIONS  # keeps exact types (numbers, dates, ids)
+    manifest = {
+        "app": "auto-mech", "version": 1, "created_at": now_utc().isoformat(),
+        "db_name": os.environ.get("DB_NAME", ""), "collections": {},
+        "files": 0, "file_bytes": 0, "missing_files": [],
+    }
+    tmp = tempfile.NamedTemporaryFile(prefix="automech-", suffix=".zip", delete=False)
+    tmp.close()
+    try:
+        with zipfile.ZipFile(tmp.name, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+            for name in sorted(await db.list_collection_names()):
+                if name in skip or name.startswith("system."):
+                    continue
+                count = 0
+                with zf.open(f"collections/{name}.jsonl", "w", force_zip64=True) as out:
+                    async for doc in db[name].find({}):
+                        out.write((json_util.dumps(doc, json_options=opts) + "\n").encode("utf-8"))
+                        count += 1
+                manifest["collections"][name] = count
+            async for meta in FILES_COLL.find({}):
+                try:
+                    stream = await fs_bucket.open_download_stream(meta["_id"])
+                except Exception:
+                    manifest["missing_files"].append(str(meta["_id"]))
+                    continue
+                with zf.open(f"files/{meta['_id']}", "w", force_zip64=True) as out:
+                    while True:
+                        chunk = await stream.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        manifest["file_bytes"] += len(chunk)
+                manifest["files"] += 1
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+    except Exception:
+        logging.getLogger("backup").exception("Backup download failed")
+        os.unlink(tmp.name)
+        raise HTTPException(status_code=500, detail="Backup failed. Please try again.")
+    ist = timezone(timedelta(hours=5, minutes=30))
+    filename = f"automech-backup-{datetime.now(ist).strftime('%Y-%m-%d_%H%M')}.zip"
+    return FileResponse(tmp.name, media_type="application/zip", filename=filename,
+                        background=BackgroundTask(os.unlink, tmp.name))  # temp file is deleted after sending
+
 @app.on_event("startup")
 async def startup():
     await db.users.create_index("email", unique=True)
